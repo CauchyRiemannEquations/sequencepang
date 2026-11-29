@@ -1,3 +1,20 @@
+// All gameplay deadlines on this timeline skip the same Pang interval.
+export function createPausableClock(now) {
+  let pausedAt = null;
+  let pausedMs = 0;
+  return {
+    now: () => (pausedAt ?? now()) - pausedMs,
+    get paused() { return pausedAt !== null; },
+    setPaused(value) {
+      if (value && pausedAt === null) pausedAt = now();
+      if (!value && pausedAt !== null) {
+        pausedMs += now() - pausedAt;
+        pausedAt = null;
+      }
+    }
+  };
+}
+
 // Monotonic active-time accounting. Pauses exclude their exact interval, even
 // when the browser does not deliver callbacks while paused.
 export function createElapsedClock(now) {

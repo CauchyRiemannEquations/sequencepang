@@ -330,6 +330,13 @@
       animation: none;
     }
 
+    .timer-container.pang-paused .timer-text::after {
+      content: ' · 일시정지';
+    }
+    .timer-container.pang-paused .timer-bar {
+      animation-play-state: paused;
+    }
+
     /* 라스트팡: 남은 5초 점수 2배 */
     .timer-container.last-spurt {
       box-shadow: 0 0 16px rgba(239, 68, 68, 0.75), 0 0 6px rgba(249, 115, 22, 0.55);
@@ -605,8 +612,8 @@
       border-radius: 50%;
     }
 
-    .tile.falling {
-      animation: tilefall 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+    .board .tile.falling {
+      animation: tilefall var(--tile-fall-duration) cubic-bezier(0.22, 1, 0.36, 1) both;
     }
 
     /* 짧은 모으기 → 폭발 → 사라짐. 타일과 이름을 한 타임라인에 맞춘다. */

@@ -1,4 +1,4 @@
-import { createElapsedClock, splitFeverElapsed } from './engine/elapsedClock.js';
+import { createElapsedClock, createPausableClock, splitFeverElapsed } from './engine/elapsedClock.js';
 import { formatWeekRange } from './rankingDates.js';
 import { safeStorage } from './safeStorage.js';
 import { bindDragInput } from './ui/dragInput.js';
@@ -179,11 +179,19 @@ export function initGameApp() {
   let timeLeft = MAX_TIME;
   let comboTimeLeft = 5.0; // 콤보 제한 시간 (5초) 추적 변수
   let gameTimer = null;
-  const timerClock = createElapsedClock(() => performance.now());
+  const playClock = createPausableClock(() => performance.now());
+  const timerClock = createElapsedClock(playClock.now);
+  let pangRefillTimer = null;
+  function setPangTimePaused(paused) {
+    clearTimeout(pangRefillTimer);
+    pangRefillTimer = null;
+    playClock.setPaused(paused);
+    timerContainer.classList.toggle('pang-paused', paused);
+  }
   let starComboPausedUntil = 0;
   function syncTimerRunning() {
     timerClock.setRunning(isGameActive && !isGameOver && !hyperPangPaused
-      && !pangCinematicActive && !timeoutGraceActive);
+      && !timeoutGraceActive);
   }
   let scoreSubmission = null;
   let currentGameSession = null;
@@ -323,8 +331,8 @@ export function initGameApp() {
     multiplier: STAR_SCORE_MULTIPLIER
   });
 
-  function updateStarTime() {
-    starTimeView.render(starTime.sync(performance.now()));
+  function updateStarTime(now = playClock.now()) {
+    starTimeView.render(starTime.sync(now));
   }
 
   function resetStarTime() {
@@ -598,6 +606,7 @@ export function initGameApp() {
     const { feverType: type, feverAmount: amount, feverLabel: label, feverTier: tier = 'normal' } = tile;
     tickTimer();
     if (fever.active || fever.ending || isGameOver || !isGameActive || pangCinematicActive) return;
+    if (pangRefillTimer !== null) setPangTimePaused(false);
 
     if (fever.rollbackTimer) {
       clearTimeout(fever.rollbackTimer);
@@ -721,6 +730,7 @@ export function initGameApp() {
 
   // 1. 플레이 시작 (보드 생성 후 카운트다운 진입)
   function startGamePlay(mode = 'timeAttack') {
+    setPangTimePaused(false);
     timerClock.reset();
     starComboPausedUntil = 0;
     currentGameMode = mode;
@@ -830,7 +840,7 @@ export function initGameApp() {
     // Hidden/throttled tabs still consume elapsed active time. Only explicit
     // gameplay pauses (hyper-pang, cinematics, grace) stop this clock.
     updateStarTime();
-    if (pangCinematicActive || timeoutGraceActive) return;
+    if (playClock.paused || timeoutGraceActive) return;
     const { elapsedMs, eligibleMs } = timerClock.takeFrame(starComboPausedUntil);
     let mainElapsedMs = elapsedMs;
     if (fever.active) {
@@ -927,6 +937,7 @@ export function initGameApp() {
   function triggerGameOver() {
       clearTimeoutGrace();
       isGameOver = true;
+      setPangTimePaused(false);
       syncTimerRunning();
       pangCinematicActive = false;
       gameOverAfterPang = false;
@@ -1186,6 +1197,7 @@ export function initGameApp() {
     const tileData = boardData[r][c];
     const tileElement = boardView.getTileEl(r, c);
     if (!tileData || !tileElement || tileData.type === 'fever') return;
+    if (pangRefillTimer !== null) setPangTimePaused(false);
     const val = getDisplayValue(tileData);
 
     if (selectedTiles.length > 0) {
@@ -1221,6 +1233,13 @@ export function initGameApp() {
     const chain = classifyChain(values);
 
     if (chain.state === 'valid') {
+      const chainTier = getChainTier(len, chain.allSame);
+      if (chainTier === 'cross' || chainTier === 'full') {
+        pangCinematicActive = true;
+        setPangTimePaused(true);
+        isDragging = false;
+        dragController.clearPointer();
+      }
       // combo + 1 = 이번 성공 반영 후 콤보 — 화음 루트 이조 기준
       playSound('sequenceSuccess', { combo: combo + 1, len });
       const repeatResult = classifyRepeat(recentSuccessfulSequences, selectedTiles, values, repeatMultipliers);
@@ -1244,14 +1263,15 @@ export function initGameApp() {
 
       // 선택 수열만 검사: 크로스·풀보드의 부수 제거는 별을 추가 지급하지 않는다.
       // 다섯 번째 별을 획득한 수열부터 즉시 ×2를 적용한다.
+      const now = playClock.now();
       const starEvent = starTime.collect(
-        selectedTiles.some(t => boardData[t.row][t.col]?.isStar), performance.now()
+        selectedTiles.some(t => boardData[t.row][t.col]?.isStar), now
       );
       // 리필 애니메이션 전에 같은 타일을 다시 입력해도 이미 얻은 별은 중복 지급하지 않는다.
       selectedTiles.forEach(t => { boardData[t.row][t.col].isStar = false; });
-      updateStarTime();
+      updateStarTime(now);
       starComboPausedUntil = starTime.state.isStarTime
-        ? performance.now() + starTime.state.starTimeRemaining * 1000 : 0;
+        ? now + starTime.state.starTimeRemaining * 1000 : 0;
       const starMultiplier = starTime.state.isStarTime ? STAR_SCORE_MULTIPLIER : 1;
       if (starEvent?.type === 'started') starTimeView.notify('STAR TIME!');
       else if (starEvent?.type === 'extended') {
@@ -1274,15 +1294,8 @@ export function initGameApp() {
 
       // ── 6·7연쇄 티어: 크로스팡(십자 추가 제거) / 풀보드팡(전판 재생성) ──
       // 추가 제거 타일은 콤보·반복 기록·maxChainLength에 영향 없음(수열 1개로만 카운트).
-      const chainTier = getChainTier(len, chain.allSame);
       const lastCell = selectedTiles[selectedTiles.length - 1];
       const matchedTiles = selectedTiles.slice();
-      if (chainTier === 'cross' || chainTier === 'full') {
-        pangCinematicActive = true;
-        syncTimerRunning();
-        isDragging = false;
-        dragController.clearPointer();
-      }
       let pangExtraCells = [];
       let pangExtraPoints = 0;
       if (chainTier === 'cross' || chainTier === 'full') {
@@ -1394,9 +1407,8 @@ export function initGameApp() {
 
           setTimeout(() => {
             if (!pangCinematicActive) return;
-            eliminateAndRefill(refillCells);
+            const fallMs = eliminateAndRefill(refillCells);
             pangCinematicActive = false;
-            syncTimerRunning();
 
             if (gameOverAfterPang) {
               gameOverAfterPang = false;
@@ -1405,6 +1417,7 @@ export function initGameApp() {
               triggerGameOver();
               return;
             }
+            pangRefillTimer = setTimeout(() => setPangTimePaused(false), fallMs);
             maybeTriggerHyperPang();
           }, cinematicMs);
         }, PANG_BURST_LEAD_IN_MS);
@@ -1456,14 +1469,15 @@ export function initGameApp() {
 
   function eliminateAndRefill(removedCells) {
     // 유예 종료 등 게임오버 이후 예약된 타임아웃은 실행하지 않는다
-    if (isGameOver) return;
+    if (isGameOver) return 0;
     const { board: nextBoard, spawned } = collapseAndRefill(boardData, removedCells, createNormalTileData);
     boardData = nextBoard;
 
     spawnQueuedFeverBlock();
     boardView.clearPangBurst();
-    boardView.renderGravityRefill(boardData, { spawned });
+    const fallMs = boardView.renderGravityRefill(boardData, { spawned });
     clearSelection();
+    return fallMs;
   }
 
   function takePendingNormalRefills() {

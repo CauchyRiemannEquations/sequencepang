@@ -2,6 +2,8 @@
 // getElementById/querySelectorAll 루프를 제거한다.
 
 const TILE_FALL_PX = 56; // 타일 한 칸 낙하 거리 (기존 renderGravityRefill과 동일)
+const TILE_FALL_MS = 320;
+const TILE_FALL_STAGGER_MS = 30;
 
 function formatMinus(value) {
   return value < 0 ? `−${Math.abs(value)}` : value;
@@ -11,6 +13,7 @@ export function createBoardView({ boardElement, boardWrapper, size, getDisplayVa
   let tileEls = [];
   let pangLayer = null;
   let fallRuns = new WeakMap();
+  boardElement.style.setProperty('--tile-fall-duration', `${TILE_FALL_MS}ms`);
 
   function updateTileElement(tileElement, tileData) {
     const value = getDisplayValue(tileData);
@@ -91,12 +94,13 @@ export function createBoardView({ boardElement, boardWrapper, size, getDisplayVa
           updateTileElement(tile, tileData);
 
           const fallPx = (newRowCount - newIdx) * TILE_FALL_PX;
+          const delay = newIdx * TILE_FALL_STAGGER_MS;
           tile.style.setProperty('--fall-from', `-${fallPx}px`);
-          tile.style.animationDelay = `${newIdx * 30}ms`;
+          tile.style.animationDelay = `${delay}ms`;
           tile.classList.remove('falling');
           const run = {};
           fallRuns.set(tile, run);
-          fallingTiles.push({ tile, run, delay: newIdx * 30 });
+          fallingTiles.push({ tile, run, delay });
           newIdx++;
         } else {
           // 같은 숫자/타입이 내려와도 별 메타데이터는 반드시 갱신한다.
@@ -108,18 +112,21 @@ export function createBoardView({ boardElement, boardWrapper, size, getDisplayVa
       }
     }
     // Finish all writes before one shared layout flush, then restart together.
-    if (fallingTiles.length) {
-      void boardElement.offsetHeight;
-      for (const { tile, run, delay } of fallingTiles) {
-        tile.classList.add('falling');
-        setTimeout(() => {
-          if (fallRuns.get(tile) !== run) return;
-          tile.classList.remove('falling');
-          tile.style.animationDelay = '';
-          fallRuns.delete(tile);
-        }, 380 + delay);
-      }
+    if (!fallingTiles.length) return 0;
+    void boardElement.offsetHeight;
+    let settledMs = 0;
+    for (const { tile, run, delay } of fallingTiles) {
+      const endMs = TILE_FALL_MS + delay;
+      settledMs = Math.max(settledMs, endMs);
+      tile.classList.add('falling');
+      setTimeout(() => {
+        if (fallRuns.get(tile) !== run) return;
+        tile.classList.remove('falling');
+        tile.style.animationDelay = '';
+        fallRuns.delete(tile);
+      }, endMs);
     }
+    return settledMs;
   }
 
   // 크로스는 마지막 타일에서 십자로 퍼지고, 풀보드는 전판이 동시에 터진다.
