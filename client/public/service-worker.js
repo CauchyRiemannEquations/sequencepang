@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sequencepang-v43';
+const CACHE_NAME = 'sequencepang-v44';
 
 const CORE_ASSETS = [
   '/manifest.webmanifest',

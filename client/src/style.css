@@ -330,9 +330,6 @@
       animation: none;
     }
 
-    .timer-container.pang-paused .timer-text::after {
-      content: ' · 일시정지';
-    }
     .timer-container.pang-paused .timer-bar {
       animation-play-state: paused;
     }
