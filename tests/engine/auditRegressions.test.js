@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { createSafeStorage } from '../../client/src/safeStorage.js';
 import { bindDragInput } from '../../client/src/ui/dragInput.js';
-import { createElapsedClock, splitFeverElapsed } from '../../client/src/engine/elapsedClock.js';
+import { createStarTime } from '../../client/src/engine/starTime.js';
+import { createElapsedClock, createPausableClock, splitFeverElapsed } from '../../client/src/engine/elapsedClock.js';
 
 function deferred() {
   let resolve, reject;
@@ -123,14 +124,16 @@ function timerHarness() {
   const tick = source.slice(source.indexOf('  function tickTimer() {'), source.indexOf('  // ── 0초 드래그 유예'));
   const comboTick = source.slice(source.indexOf('  function tickComboTimer('), source.indexOf('  function isLastSpurtActive()'));
   let now = 0, ended = 0;
-  const timerClock = createElapsedClock(() => now); timerClock.setRunning(true);
-  const context = vm.createContext({ timerClock, splitFeverElapsed,
+  const playClock = createPausableClock(() => now);
+  const timerClock = createElapsedClock(playClock.now); timerClock.setRunning(true);
+  const starTime = createStarTime({ required: 1, duration: 1.5, extension: 1, max: 15 });
+  const context = vm.createContext({ timerClock, playClock, splitFeverElapsed,
     performance: { now: () => now }, isGameOver: false, isGameActive: true,
-    pangCinematicActive: false, timeoutGraceActive: false,
+    timeoutGraceActive: false,
     fever: { active: false, ending: false, timeLeftMs: 0 },
-    starTime: { state: { isStarTime: false } }, starComboPausedUntil: 0,
+    starTime, starComboPausedUntil: 0,
     timeLeft: 30, combo: 2, comboTimeLeft: 5, isDragging: false, selectedTiles: [],
-    updateStarTime() {}, updateFeverUI() {}, updateTimerUI() {},
+    updateStarTime() { starTime.sync(playClock.now()); }, updateFeverUI() {}, updateTimerUI() {},
     finishFeverMode() { context.fever.active = false; },
     enterTimeoutGrace() { context.timeoutGraceActive = true; },
     triggerGameOver() { ended++; context.isGameOver = true; },
@@ -155,10 +158,10 @@ test('actual fever tick pauses main and combo then charges overflow', () => {
   assert.equal(h.context.comboTimeLeft, 3.5);
 });
 test('cinematic and hyper pauses preserve time even without intermediate callbacks', () => {
-  const h = timerHarness(); h.advance(50); h.clock.setRunning(false);
-  h.context.pangCinematicActive = true; h.advance(4000); h.tick();
+  const h = timerHarness(); h.advance(50); h.context.playClock.setPaused(true);
+  h.advance(4000); h.tick();
   assert.equal(h.context.timeLeft, 30);
-  h.context.pangCinematicActive = false; h.context.isGameActive = false;
+  h.context.playClock.setPaused(false); h.clock.setRunning(false); h.context.isGameActive = false;
   h.advance(6000); h.tick(); h.context.isGameActive = true; h.clock.setRunning(true);
   h.advance(50); h.tick(); assert.equal(h.context.timeLeft, 29.9);
 });
@@ -169,18 +172,39 @@ test('STAR TIME expiry only charges combo time after its deadline', () => {
 });
 test('fever excludes cinematic/hyper pauses and resumes the exact remainder', () => {
   const h = timerHarness(); h.context.fever = { active: true, ending: false, timeLeftMs: 3000 };
-  h.advance(50); h.clock.setRunning(false); h.context.pangCinematicActive = true;
+  h.advance(50); h.context.playClock.setPaused(true);
   h.advance(10000); h.tick(); assert.equal(h.context.fever.timeLeftMs, 3000);
-  h.context.pangCinematicActive = false; h.clock.setRunning(true);
+  h.context.playClock.setPaused(false);
   h.advance(50); h.tick(); assert.equal(h.context.fever.timeLeftMs, 2900);
   assert.equal(h.context.timeLeft, 30);
 });
-test('STAR TIME expiring inside a pause does not charge pre-pause protected combo time', () => {
+test('STAR TIME expiring during a hyper pause does not charge pre-pause protected combo time', () => {
   const h = timerHarness(); h.context.starComboPausedUntil = 1500;
-  h.advance(50); h.clock.setRunning(false); h.context.pangCinematicActive = true;
+  h.advance(50); h.clock.setRunning(false); h.context.isGameActive = false;
   h.advance(2000); h.tick();
-  h.context.pangCinematicActive = false; h.clock.setRunning(true);
+  h.context.isGameActive = true; h.clock.setRunning(true);
   h.advance(50); h.tick();
   assert.equal(h.context.timeLeft, 29.9);
   assert.equal(h.context.comboTimeLeft, 4.95);
+});
+
+test('repeated Pang pauses preserve STAR TIME and its combo deadline through refill', () => {
+  const h = timerHarness();
+  const { playClock, starTime } = h.context;
+  starTime.collect(true, playClock.now());
+  h.context.starComboPausedUntil = 1500;
+  h.advance(500); h.tick();
+  for (let pang = 0; pang < 2; pang++) {
+    playClock.setPaused(true);
+    h.advance(1200); h.tick(); // 폭발
+    h.advance(470); h.tick();  // 마지막 타일 착지
+    assert.equal(starTime.state.starTimeRemaining, 1);
+    assert.equal(h.context.timeLeft, 29.5);
+    assert.equal(h.context.comboTimeLeft, 5);
+    playClock.setPaused(false);
+  }
+  h.advance(1500); h.tick();
+  assert.equal(starTime.state.isStarTime, false);
+  assert.equal(h.context.timeLeft, 28);
+  assert.equal(h.context.comboTimeLeft, 4.5);
 });
